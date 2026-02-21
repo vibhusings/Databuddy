@@ -70,6 +70,7 @@ export interface CountryData {
 
 export interface RegionData {
 	country: string;
+	country_code?: string;
 	visitors: number;
 	pageviews: number;
 }

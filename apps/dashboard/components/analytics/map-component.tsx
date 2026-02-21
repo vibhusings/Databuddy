@@ -4,14 +4,15 @@ import type {
 	CountryData,
 	LocationData,
 } from "@databuddy/shared/types/website";
+import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr/ArrowLeft";
 import { scalePow } from "d3-scale";
-import type { Feature, GeoJsonObject } from "geojson";
+import type { Feature, FeatureCollection, GeoJsonObject } from "geojson";
 import type { Layer, Map as LeafletMap } from "leaflet";
 import dynamic from "next/dynamic";
 import { useTheme } from "next-themes";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CountryFlag } from "@/components/icon";
-import { type Country, useCountries } from "@/lib/geo";
+import { type Country, useCountries, useSubdivisions } from "@/lib/geo";
 import "leaflet/dist/leaflet.css";
 
 const MapContainer = dynamic(
@@ -40,16 +41,52 @@ const mapGeoJsonToApi = (code: string): string => {
 	return upperCode === "CN-TW" ? "TW" : code;
 };
 
+function makeColorScale(
+	values: number[],
+	themeColors: {
+		chart1: string;
+		chart2: string;
+		chart3: string;
+		muted: string;
+		secondary: string;
+	}
+): (value: number) => string {
+	const maxValue = Math.max(...values, 0);
+	const nonZeroValues = values.filter((v) => v > 0);
+	const minValue = nonZeroValues.length > 0 ? Math.min(...nonZeroValues) : 0;
+
+	const scale = scalePow<number>()
+		.exponent(0.5)
+		.domain([minValue || 0, maxValue])
+		.range([0.1, 1]);
+
+	return (value: number) => {
+		if (value === 0) {
+			return `${themeColors.muted} / 0.6)`;
+		}
+		const intensity = scale(value);
+		if (intensity < 0.3) {
+			return `${themeColors.chart1} / ${(0.4 + intensity * 0.3).toFixed(2)})`;
+		}
+		if (intensity < 0.7) {
+			return `${themeColors.chart2} / ${(0.6 + intensity * 0.3).toFixed(2)})`;
+		}
+		return `${themeColors.chart3} / ${(0.8 + intensity * 0.2).toFixed(2)})`;
+	};
+}
+
 export function MapComponent({
 	height,
 	locationData,
 	isLoading: passedIsLoading = false,
 	selectedCountry,
+	onBack,
 }: {
 	height: number | string;
 	locationData?: LocationData;
 	isLoading?: boolean;
 	selectedCountry?: string | null;
+	onBack?: () => void;
 }) {
 	const mapRef = useRef<LeafletMap | null>(null);
 	const locationsData = locationData;
@@ -83,7 +120,11 @@ export function MapComponent({
 	const [tooltipContent, setTooltipContent] = useState<TooltipContent | null>(
 		null
 	);
-	const [mapView] = useState<"countries" | "subdivisions">("countries");
+	const [mapView, setMapView] = useState<"countries" | "subdivisions">(
+		"countries"
+	);
+	const [drillCountryCode, setDrillCountryCode] = useState<string | null>(null);
+	const [drillCountryName, setDrillCountryName] = useState<string | null>(null);
 	const [hoveredId, setHoveredId] = useState<string | null>(null);
 
 	// Theme colors from globals.css (Leaflet needs actual values, not CSS vars)
@@ -107,37 +148,59 @@ export function MapComponent({
 		if (!countryData?.data) {
 			return () => `${themeColors.secondary} / 0.6)`;
 		}
-
-		const values = countryData.data?.map((d: { count: number }) => d.count) || [
-			0,
-		];
-		const maxValue = Math.max(...values);
-		const nonZeroValues = values.filter((v: number) => v > 0);
-		const minValue = nonZeroValues.length > 0 ? Math.min(...nonZeroValues) : 0;
-
-		const scale = scalePow<number>()
-			.exponent(0.5)
-			.domain([minValue || 0, maxValue])
-			.range([0.1, 1]);
-
-		return (value: number) => {
-			if (value === 0) {
-				return `${themeColors.muted} / 0.6)`;
-			}
-
-			const intensity = scale(value);
-
-			if (intensity < 0.3) {
-				return `${themeColors.chart1} / ${(0.4 + intensity * 0.3).toFixed(2)})`;
-			}
-			if (intensity < 0.7) {
-				return `${themeColors.chart2} / ${(0.6 + intensity * 0.3).toFixed(2)})`;
-			}
-			return `${themeColors.chart3} / ${(0.8 + intensity * 0.2).toFixed(2)})`;
-		};
+		const values = countryData.data.map((d: { count: number }) => d.count);
+		return makeColorScale(values, themeColors);
 	}, [countryData?.data, themeColors]);
 
 	const { data: countriesGeoData } = useCountries();
+	const { data: subdivisionsGeoData } = useSubdivisions();
+
+	const regionData = useMemo(() => {
+		if (!(locationData?.regions && drillCountryCode)) {
+			return null;
+		}
+
+		const validRegions = locationData.regions.filter(
+			(r) =>
+				r.country_code?.toUpperCase() === drillCountryCode &&
+				r.country &&
+				r.country.trim() !== ""
+		);
+
+		const totalVisitors =
+			validRegions.reduce((sum, r) => sum + r.visitors, 0) || 1;
+
+		return {
+			data: validRegions.map((r) => ({
+				value: r.country,
+				count: r.visitors,
+				percentage: (r.visitors / totalVisitors) * 100,
+			})),
+		};
+	}, [locationData?.regions, drillCountryCode]);
+
+	const filteredSubdivisions = useMemo((): FeatureCollection | null => {
+		if (!(subdivisionsGeoData?.features && drillCountryCode)) {
+			return null;
+		}
+
+		const prefix = `${drillCountryCode}-`;
+		const features = subdivisionsGeoData.features.filter(
+			(f) =>
+				typeof f.properties?.iso_3166_2 === "string" &&
+				f.properties.iso_3166_2.startsWith(prefix)
+		);
+
+		return { type: "FeatureCollection", features };
+	}, [subdivisionsGeoData, drillCountryCode]);
+
+	const regionColorScale = useMemo(() => {
+		if (!regionData?.data) {
+			return () => `${themeColors.secondary} / 0.6)`;
+		}
+		const values = regionData.data.map((d: { count: number }) => d.count);
+		return makeColorScale(values, themeColors);
+	}, [regionData?.data, themeColors]);
 
 	const getBorderColor = useCallback(
 		(hasData: boolean, isHovered: boolean) => {
@@ -149,6 +212,14 @@ export function MapComponent({
 				: `${themeColors.chart2} / 0.6)`;
 		},
 		[themeColors]
+	);
+
+	const getStyleWeights = useCallback(
+		(hasData: boolean, isHovered: boolean) => ({
+			borderWeight: hasData ? (isHovered ? 2.5 : 1.5) : 1.0,
+			fillOpacity: hasData ? (isHovered ? 0.95 : 0.85) : 0.4,
+		}),
+		[]
 	);
 
 	const getFeatureData = useCallback(
@@ -171,14 +242,6 @@ export function MapComponent({
 			return { dataKey, foundData, metricValue, isHovered, hasData };
 		},
 		[countryData?.data, hoveredId]
-	);
-
-	const getStyleWeights = useCallback(
-		(hasData: boolean, isHovered: boolean) => ({
-			borderWeight: hasData ? (isHovered ? 2.5 : 1.5) : 1.0,
-			fillOpacity: hasData ? (isHovered ? 0.95 : 0.85) : 0.4,
-		}),
-		[]
 	);
 
 	const handleStyle = useCallback(
@@ -242,7 +305,7 @@ export function MapComponent({
 
 					setTooltipContent({
 						name,
-						code: apiCode, // Use API code for flag display
+						code: apiCode,
 						count,
 						percentage,
 					});
@@ -252,16 +315,129 @@ export function MapComponent({
 					setTooltipContent(null);
 				},
 				click: (e) => {
+					const rawCode = feature.properties?.ISO_A2;
+					if (!rawCode) {
+						return;
+					}
+					const apiCode = mapGeoJsonToApi(rawCode);
+					const countryName = feature.properties?.ADMIN as string | undefined;
+
+					setDrillCountryCode(apiCode);
+					setDrillCountryName(countryName ?? apiCode);
+					setMapView("subdivisions");
+
 					if (mapRef.current) {
-						mapRef.current.setView(
-							e.latlng,
-							Math.min(mapRef.current.getZoom() + 1, 12)
-						);
+						mapRef.current.setView(e.latlng, 4);
 					}
 				},
 			});
 		},
 		[countryData?.data]
+	);
+
+	const getSubdivisionFeatureData = useCallback(
+		(feature?: Feature) => {
+			if (!feature) {
+				return null;
+			}
+
+			const dataKey = feature.properties?.name as string | undefined;
+			if (!dataKey) {
+				return null;
+			}
+
+			const foundData = regionData?.data?.find(
+				({ value }: { value: string }) => value === dataKey
+			);
+
+			const metricValue = foundData?.count || 0;
+			const isHovered = hoveredId === dataKey;
+			const hasData = metricValue > 0;
+
+			return { dataKey, metricValue, isHovered, hasData };
+		},
+		[regionData?.data, hoveredId]
+	);
+
+	const handleSubdivisionStyle = useCallback(
+		(feature?: Feature) => {
+			if (!feature) {
+				return {};
+			}
+
+			const featureData = getSubdivisionFeatureData(feature);
+			if (!featureData) {
+				return {};
+			}
+
+			const { metricValue, isHovered, hasData } = featureData;
+			const fillColor = regionColorScale(metricValue);
+			const borderColor = getBorderColor(hasData, isHovered);
+			const weights = getStyleWeights(hasData, isHovered);
+
+			const baseStyle = {
+				color: borderColor,
+				weight: weights.borderWeight,
+				fill: true,
+				fillColor,
+				fillOpacity: weights.fillOpacity,
+				opacity: 1,
+				transition: "all 0.2s ease-in-out",
+			};
+
+			if (isHovered && hasData) {
+				return {
+					...baseStyle,
+					filter:
+						resolvedTheme === "dark"
+							? "drop-shadow(0 2px 4px oklch(0 0 0 / 0.3))"
+							: "drop-shadow(0 2px 4px oklch(0 0 0 / 0.1))",
+					transform: "scale(1.02)",
+					transformOrigin: "center",
+				};
+			}
+
+			return baseStyle;
+		},
+		[
+			regionColorScale,
+			resolvedTheme,
+			getBorderColor,
+			getStyleWeights,
+			getSubdivisionFeatureData,
+		]
+	);
+
+	const handleEachSubdivisionFeature = useCallback(
+		(feature: Feature, layer: Layer) => {
+			layer.on({
+				mouseover: () => {
+					const name = feature.properties?.name as string | undefined;
+					if (!name) {
+						return;
+					}
+					setHoveredId(name);
+
+					const foundData = regionData?.data?.find(
+						({ value }: { value: string }) => value === name
+					);
+					const count = foundData?.count || 0;
+					const percentage = foundData?.percentage || 0;
+
+					setTooltipContent({
+						name,
+						code: drillCountryCode ?? "",
+						count,
+						percentage,
+					});
+				},
+				mouseout: () => {
+					setHoveredId(null);
+					setTooltipContent(null);
+				},
+			});
+		},
+		[regionData?.data, drillCountryCode]
 	);
 
 	const zoom = 1.8;
@@ -339,6 +515,20 @@ export function MapComponent({
 		}
 	}, [selectedCountry, countriesGeoData, calculateCountryCentroid]);
 
+	const handleBack = useCallback(() => {
+		setMapView("countries");
+		setDrillCountryCode(null);
+		setDrillCountryName(null);
+		setTooltipContent(null);
+		setHoveredId(null);
+
+		if (mapRef.current) {
+			mapRef.current.setView([20, 10], 1.8);
+		}
+
+		onBack?.();
+	}, [onBack]);
+
 	return (
 		<div
 			className="relative flex h-full w-full flex-col overflow-hidden rounded border bg-card"
@@ -390,6 +580,14 @@ export function MapComponent({
 							style={handleStyle}
 						/>
 					)}
+					{mapView === "subdivisions" && filteredSubdivisions && (
+						<GeoJSON
+							data={filteredSubdivisions as GeoJsonObject}
+							key={`subdivisions-${drillCountryCode}`}
+							onEachFeature={handleEachSubdivisionFeature}
+							style={handleSubdivisionStyle}
+						/>
+					)}
 				</MapContainer>
 			)}
 
@@ -402,6 +600,22 @@ export function MapComponent({
 						</div>
 					</div>
 				)}
+
+			{mapView === "subdivisions" && !tooltipContent && (
+				<button
+					className="pointer-events-auto absolute top-3 left-3 z-20 flex items-center gap-1.5 rounded border bg-card/95 px-2.5 py-1.5 font-medium text-xs shadow-lg backdrop-blur-sm transition-colors hover:bg-accent"
+					onClick={handleBack}
+					type="button"
+				>
+					<ArrowLeftIcon className="size-3.5" />
+					{drillCountryName && (
+						<span className="flex items-center gap-1">
+							<CountryFlag country={drillCountryCode ?? ""} size={12} />
+							{drillCountryName}
+						</span>
+					)}
+				</button>
+			)}
 
 			{tooltipContent && (
 				<div className="pointer-events-none absolute top-3 left-3 z-20 rounded border bg-card/95 p-2.5 shadow-lg backdrop-blur-sm">

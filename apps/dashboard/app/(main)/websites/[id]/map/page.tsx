@@ -107,6 +107,10 @@ function WebsiteMapPage() {
 		setSelectedCountry(countryCode);
 	}, []);
 
+	const handleBack = useCallback(() => {
+		setSelectedCountry(null);
+	}, []);
+
 	const { isLoading, getDataForQuery } = useMapLocationData(
 		id,
 		dateRange,
@@ -132,8 +136,14 @@ function WebsiteMapPage() {
 			})
 		);
 		const regions = (regionsFromQuery || []).map(
-			(item: { name: string; visitors: number; pageviews: number }) => ({
+			(item: {
+				name: string;
+				visitors: number;
+				pageviews: number;
+				country_code?: string;
+			}) => ({
 				country: item.name,
+				country_code: item.country_code,
 				visitors: item.visitors,
 				pageviews: item.pageviews,
 			})
@@ -159,6 +169,38 @@ function WebsiteMapPage() {
 		[locationData.countries]
 	);
 
+	const selectedCountryName = useMemo(() => {
+		if (!selectedCountry) {
+			return null;
+		}
+		const found = locationData.countries.find(
+			(c) =>
+				(c.country_code?.toUpperCase() || c.country.toUpperCase()) ===
+				selectedCountry
+		);
+		return found?.country ?? selectedCountry;
+	}, [selectedCountry, locationData.countries]);
+
+	const topRegions = useMemo(() => {
+		if (!selectedCountry) {
+			return [];
+		}
+		return locationData.regions
+			.filter(
+				(r) =>
+					r.country_code?.toUpperCase() === selectedCountry &&
+					r.country &&
+					r.country.trim() !== ""
+			)
+			.sort((a, b) => b.visitors - a.visitors)
+			.slice(0, 5);
+	}, [selectedCountry, locationData.regions]);
+
+	const totalRegionVisitors = useMemo(
+		() => topRegions.reduce((sum, r) => sum + r.visitors, 0),
+		[topRegions]
+	);
+
 	if (!id) {
 		return <div>No website ID</div>;
 	}
@@ -169,6 +211,7 @@ function WebsiteMapPage() {
 				height="100%"
 				isLoading={isLoading}
 				locationData={locationData}
+				onBack={handleBack}
 				selectedCountry={selectedCountry}
 			/>
 
@@ -180,7 +223,14 @@ function WebsiteMapPage() {
 								className="size-3.5 text-primary sm:size-4"
 								weight="duotone"
 							/>
-							Top Countries
+							{selectedCountry ? (
+								<span className="flex items-center gap-1.5">
+									<CountryFlag country={selectedCountry} size={14} />
+									{selectedCountryName}
+								</span>
+							) : (
+								"Top Countries"
+							)}
 						</CardTitle>
 					</CardHeader>
 					<CardContent className="p-0">
@@ -197,6 +247,36 @@ function WebsiteMapPage() {
 									</div>
 								))}
 							</div>
+						) : selectedCountry ? (
+							topRegions.length > 0 ? (
+								<div className="max-h-[40vh] overflow-y-auto sm:max-h-none">
+									{topRegions.map((region) => (
+										<div
+											className="flex w-full items-center gap-2 rounded-none p-2 text-left sm:gap-2.5"
+											key={region.country}
+										>
+											<div className="min-w-0 flex-1">
+												<p className="truncate font-medium text-xs">
+													{region.country}
+												</p>
+											</div>
+											<span className="shrink-0 font-semibold text-xs tabular-nums">
+												{region.visitors.toLocaleString()}
+											</span>
+										</div>
+									))}
+								</div>
+							) : (
+								<div className="flex flex-col items-center justify-center p-4 text-center sm:p-6">
+									<GlobeIcon
+										className="size-6 text-muted-foreground/30 sm:size-8"
+										weight="duotone"
+									/>
+									<p className="mt-2 text-muted-foreground text-xs">
+										No region data for this country
+									</p>
+								</div>
+							)
 						) : topCountries.length > 0 ? (
 							<div className="max-h-[40vh] overflow-y-auto sm:max-h-none">
 								{topCountries.map((country) => (
@@ -220,7 +300,15 @@ function WebsiteMapPage() {
 							</div>
 						)}
 
-						{topCountries.length > 0 && (
+						{selectedCountry && totalRegionVisitors > 0 && (
+							<div className="flex items-center justify-between border-t bg-accent px-2.5 py-1.5 sm:px-3 sm:py-2">
+								<span className="text-muted-foreground text-xs">Total</span>
+								<span className="font-semibold text-xs tabular-nums sm:text-sm">
+									{totalRegionVisitors.toLocaleString()}
+								</span>
+							</div>
+						)}
+						{!selectedCountry && topCountries.length > 0 && (
 							<div className="flex items-center justify-between border-t bg-accent px-2.5 py-1.5 sm:px-3 sm:py-2">
 								<span className="text-muted-foreground text-xs">Total</span>
 								<span className="font-semibold text-xs tabular-nums sm:text-sm">
